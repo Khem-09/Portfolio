@@ -1,4 +1,7 @@
 <?php
+ini_set('display_errors', '0');
+ini_set('html_errors', '0');
+
 header('Content-Type: application/json');
 header('Cache-Control: no-store');
 
@@ -101,7 +104,6 @@ function uploadToSupabaseStorage(string $tmpPath, string $mime, string $extensio
     $response = curl_exec($ch);
     $curlError = curl_error($ch);
     $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
 
     if ($response === false || $status < 200 || $status >= 300) {
         error_log("Supabase Storage upload failed (HTTP {$status}): {$curlError} {$response}");
@@ -112,8 +114,11 @@ function uploadToSupabaseStorage(string $tmpPath, string $mime, string $extensio
 }
 
 function readJsonInput(): array {
-    $input = json_decode(file_get_contents('php://input'));
-    if (!is_object($input)) throw new InvalidArgumentException('A valid JSON object is required.');
+    $raw = file_get_contents('php://input');
+    $input = json_decode(is_string($raw) ? $raw : '');
+    if (!is_object($input)) {
+        throw new InvalidArgumentException('A valid JSON object is required.');
+    }
     return (array)$input;
 }
 
