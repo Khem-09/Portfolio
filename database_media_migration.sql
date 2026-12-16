@@ -1,0 +1,17 @@
+USE portfolio_db;
+
+ALTER TABLE profile
+    ADD COLUMN image_url VARCHAR(500) NOT NULL DEFAULT '';
+
+ALTER TABLE projects
+    ADD COLUMN image_url VARCHAR(500) NOT NULL DEFAULT '',
+    ADD COLUMN demo_url VARCHAR(500) NOT NULL DEFAULT '',
+    ADD COLUMN source_url VARCHAR(500) NOT NULL DEFAULT '';
+
+ALTER TABLE coursework
+    ADD COLUMN image_url VARCHAR(500) NOT NULL DEFAULT '';
+
+ALTER TABLE portfolio_section_items
+    ADD COLUMN image_url VARCHAR(500) NOT NULL DEFAULT '',
+    ADD COLUMN link_url VARCHAR(500) NOT NULL DEFAULT '',
+    ADD COLUMN link_label VARCHAR(100) NOT NULL DEFAULT '';
