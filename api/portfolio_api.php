@@ -1,19 +1,115 @@
 <?php
-ini_set('session.use_strict_mode', '1');
-session_set_cookie_params([
-    'lifetime' => 0,
-    'path' => '/',
-    'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
-    'httponly' => true,
-    'samesite' => 'Strict'
-]);
-session_start();
 header('Content-Type: application/json');
 header('Cache-Control: no-store');
 
-require_once 'config.php';
-require_once 'Database.php';
-require_once '../class/portfolio.php';
+require_once __DIR__ . '/config.php';
+require_once __DIR__ . '/Database.php';
+require_once __DIR__ . '/../class/portfolio.php';
+
+const ADMIN_COOKIE_NAME = 'portfolio_admin_session';
+const ADMIN_SESSION_TTL = 86400; // 24 hours
+
+function isHttpsRequest(): bool {
+    if (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') {
+        return true;
+    }
+    return strtolower((string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+}
+
+function base64UrlEncode(string $data): string {
+    return rtrim(strtr(base64_encode($data), '+/', '-_'), '=');
+}
+
+function base64UrlDecode(string $data): string {
+    $padding = strlen($data) % 4;
+    if ($padding > 0) {
+        $data .= str_repeat('=', 4 - $padding);
+    }
+    return (string)base64_decode(strtr($data, '-_', '+/'));
+}
+
+function setAdminCookie(bool $loggedIn): void {
+    if ($loggedIn) {
+        $payload = base64UrlEncode(json_encode([
+            'admin' => true,
+            'exp' => time() + ADMIN_SESSION_TTL
+        ]));
+        $sig = hash_hmac('sha256', $payload, SESSION_SECRET);
+        $value = $payload . '.' . $sig;
+        $expires = time() + ADMIN_SESSION_TTL;
+    } else {
+        $value = '';
+        $expires = time() - 3600;
+    }
+
+    setcookie(ADMIN_COOKIE_NAME, $value, [
+        'expires' => $expires,
+        'path' => '/',
+        'secure' => isHttpsRequest(),
+        'httponly' => true,
+        'samesite' => 'Strict'
+    ]);
+}
+
+function isAdminAuthenticated(): bool {
+    if (ADMIN_PASSWORD === '') {
+        return false;
+    }
+    $token = (string)($_COOKIE[ADMIN_COOKIE_NAME] ?? '');
+    if ($token === '' || !str_contains($token, '.')) {
+        return false;
+    }
+    [$payload, $sig] = explode('.', $token, 2);
+    $expected = hash_hmac('sha256', $payload, SESSION_SECRET);
+    if (!hash_equals($expected, $sig)) {
+        return false;
+    }
+    $data = json_decode(base64UrlDecode($payload), true);
+    return is_array($data)
+        && !empty($data['admin'])
+        && isset($data['exp'])
+        && (int)$data['exp'] > time();
+}
+
+function uploadToSupabaseStorage(string $tmpPath, string $mime, string $extension): string {
+    if (SUPABASE_URL === '' || SUPABASE_SERVICE_KEY === '') {
+        throw new RuntimeException('Supabase Storage is not configured. Set SUPABASE_URL and SUPABASE_SERVICE_KEY.');
+    }
+
+    $fileName = bin2hex(random_bytes(16)) . '.' . $extension;
+    $uploadUrl = SUPABASE_URL . '/storage/v1/object/' . rawurlencode(SUPABASE_BUCKET) . '/' . $fileName;
+
+    $fileData = file_get_contents($tmpPath);
+    if ($fileData === false) {
+        throw new RuntimeException('Unable to read the uploaded image.');
+    }
+
+    $ch = curl_init($uploadUrl);
+    curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_HTTPHEADER => [
+            'Authorization: Bearer ' . SUPABASE_SERVICE_KEY,
+            'apikey: ' . SUPABASE_SERVICE_KEY,
+            'Content-Type: ' . $mime,
+            'x-upsert: true'
+        ],
+        CURLOPT_POSTFIELDS => $fileData,
+        CURLOPT_TIMEOUT => 20
+    ]);
+
+    $response = curl_exec($ch);
+    $curlError = curl_error($ch);
+    $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+    curl_close($ch);
+
+    if ($response === false || $status < 200 || $status >= 300) {
+        error_log("Supabase Storage upload failed (HTTP {$status}): {$curlError} {$response}");
+        throw new RuntimeException('Unable to save the uploaded image to storage.');
+    }
+
+    return SUPABASE_URL . '/storage/v1/object/public/' . rawurlencode(SUPABASE_BUCKET) . '/' . $fileName;
+}
 
 function readJsonInput(): array {
     $input = json_decode(file_get_contents('php://input'));
@@ -33,7 +129,14 @@ try {
     $section = $_GET['section'] ?? '';
 
     if ($method === 'GET') {
-        echo json_encode(['status' => 'success', 'portfolio' => ['content' => $portfolio->getContent(), 'updated_at' => $portfolio->getUpdatedAt()], 'authenticated' => !empty($_SESSION['admin'])]);
+        echo json_encode([
+            'status' => 'success',
+            'portfolio' => [
+                'content' => $portfolio->getContent(),
+                'updated_at' => $portfolio->getUpdatedAt()
+            ],
+            'authenticated' => isAdminAuthenticated()
+        ]);
         exit;
     }
 
@@ -45,8 +148,7 @@ try {
         }
         $input = readJsonInput();
         if (hash_equals(ADMIN_PASSWORD, (string)($input['password'] ?? ''))) {
-            session_regenerate_id(true);
-            $_SESSION['admin'] = true;
+            setAdminCookie(true);
             echo json_encode(['status' => 'success', 'message' => 'Signed in successfully.']);
         } else {
             http_response_code(401);
@@ -56,13 +158,12 @@ try {
     }
 
     if ($method === 'DELETE' && $action === 'logout') {
-        $_SESSION = [];
-        session_destroy();
+        setAdminCookie(false);
         echo json_encode(['status' => 'success', 'message' => 'Signed out.']);
         exit;
     }
 
-    if (empty($_SESSION['admin'])) {
+    if (!isAdminAuthenticated()) {
         http_response_code(401);
         echo json_encode(['status' => 'error', 'message' => 'Administrator sign-in required.']);
         exit;
@@ -84,16 +185,8 @@ try {
             throw new InvalidArgumentException('Upload a valid JPEG, PNG, GIF, or WebP image.');
         }
 
-        $uploadDirectory = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'uploads';
-        if (!is_dir($uploadDirectory) && !mkdir($uploadDirectory, 0755, true) && !is_dir($uploadDirectory)) {
-            throw new RuntimeException('Unable to create the image upload directory.');
-        }
-        $fileName = bin2hex(random_bytes(16)) . '.' . $extensions[$mime];
-        if (!move_uploaded_file($file['tmp_name'], $uploadDirectory . DIRECTORY_SEPARATOR . $fileName)) {
-            throw new RuntimeException('Unable to save the uploaded image.');
-        }
-
-        echo json_encode(['status' => 'success', 'path' => 'uploads/' . $fileName]);
+        $publicUrl = uploadToSupabaseStorage($file['tmp_name'], $mime, $extensions[$mime]);
+        echo json_encode(['status' => 'success', 'path' => $publicUrl]);
         exit;
     }
 
@@ -127,4 +220,3 @@ try {
     http_response_code(500);
     echo json_encode(['status' => 'error', 'message' => 'Unable to process the request.']);
 }
-?>

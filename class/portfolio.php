@@ -54,13 +54,16 @@ class Portfolio {
     public function createRow(string $section, array $data): int {
         $definition = $this->definition($section);
         $values = $this->onlyFields($data, $definition['fields']);
-        if (in_array($section, ['custom_sections', 'custom_section_items'], true)) $this->validateCustomContent($section, $values);
+        if (in_array($section, ['custom_sections', 'custom_section_items'], true)) {
+            $this->validateCustomContent($section, $values);
+        }
         $columns = implode(', ', array_keys($values));
         $placeholders = implode(', ', array_map(fn($field) => ":$field", array_keys($values)));
-        $stmt = $this->conn->prepare("INSERT INTO {$definition['table']} ($columns) VALUES ($placeholders)");
+        $stmt = $this->conn->prepare("INSERT INTO {$definition['table']} ($columns) VALUES ($placeholders) RETURNING id");
         $stmt->execute($values);
+        $newId = (int)$stmt->fetchColumn();
         $this->touch();
-        return (int)$this->conn->lastInsertId();
+        return $newId;
     }
 
     public function updateRow(string $section, int $id, array $data): bool {
@@ -69,7 +72,9 @@ class Portfolio {
             ? ['title', 'description', 'image_url', 'link_url', 'link_label']
             : $definition['fields'];
         $values = $this->onlyFields($data, $fields);
-        if (in_array($section, ['custom_sections', 'custom_section_items'], true)) $this->validateCustomContent($section, $values);
+        if (in_array($section, ['custom_sections', 'custom_section_items'], true)) {
+            $this->validateCustomContent($section, $values);
+        }
         $sets = implode(', ', array_map(fn($field) => "$field = :$field", $fields));
         $values['id'] = $id;
         $stmt = $this->conn->prepare("UPDATE {$definition['table']} SET $sets WHERE id = :id");
@@ -159,12 +164,20 @@ class Portfolio {
 
     private function onlyFields(array $data, array $fields): array {
         $values = [];
-        foreach ($fields as $field) $values[$field] = trim((string)($data[$field] ?? ''));
+        foreach ($fields as $field) {
+            if ($field === 'group_id' || $field === 'section_id') {
+                $values[$field] = (int)($data[$field] ?? 0);
+            } else {
+                $values[$field] = trim((string)($data[$field] ?? ''));
+            }
+        }
         return $values;
     }
 
     private function touch(): void {
-        $this->conn->exec("INSERT INTO content_updates (id) VALUES (1) ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP");
+        $this->conn->exec(
+            'INSERT INTO content_updates (id, updated_at) VALUES (1, CURRENT_TIMESTAMP) '
+            . 'ON CONFLICT (id) DO UPDATE SET updated_at = CURRENT_TIMESTAMP'
+        );
     }
 }
-?>

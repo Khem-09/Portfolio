@@ -151,7 +151,7 @@ function renderPortfolio(data) {
         <footer class="site-footer" id="contact">
             <div class="section-shell footer-inner">
                 <div><p class="eyebrow">Thanks for stopping by</p><p class="copyright">&copy; ${escapeHtml(copyright)}</p></div>
-                <nav class="footer-links" aria-label="Contact links">${footerLinks}<a href="portfolio/index.php">Owner sign in</a></nav>
+                <nav class="footer-links" aria-label="Contact links">${footerLinks}<a href="portfolio/">Owner sign in</a></nav>
                 <a class="back-to-top" href="#profile">Back to top ↑</a>
             </div>
         </footer>`;
